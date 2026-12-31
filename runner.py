@@ -3,7 +3,11 @@ import tqdm
 import json
 import random
 import numpy as np
-from datetime import datetime
+from pathlib import Path
+
+from utils.evaluation import (
+    create_run_directory, evaluation_split, scoring_labels, split_ids, validation_directory,
+)
 
 import torch
 import torch.nn as nn
@@ -54,31 +58,6 @@ def mode_filter(x, window_size=30):
     return filtered
 
 
-def create_log_folder(dirname, naming, dataset_name, ckpt_dir):
-    now = datetime.now()
-    current_time = now.strftime("%m_%d_%H_%M_%S")
-
-    ckpt_dataset_dir = os.path.join(ckpt_dir, naming, dataset_name)
-    runs_dataset_dir = os.path.join("runs", naming, dataset_name)
-
-    # Always ensure parent directories exist first.
-    os.makedirs(ckpt_dataset_dir, exist_ok=True)
-    os.makedirs(runs_dataset_dir, exist_ok=True)
-
-    if dirname == "debug":
-        save_dir = os.path.join(ckpt_dataset_dir, "debug")
-        writer_dir = os.path.join(runs_dataset_dir, "debug")
-    else:
-        save_dir = os.path.join(ckpt_dataset_dir, dirname + "_" + current_time)
-        writer_dir = os.path.join(runs_dataset_dir, dirname + "_" + current_time)
-
-    os.makedirs(save_dir, exist_ok=True)
-    os.makedirs(writer_dir, exist_ok=True)
-
-    writer = SummaryWriter(writer_dir)
-    return save_dir, writer
-
-
 def segments_to_framewise(segments, action_list, length, default_cls=0):
     preds = torch.zeros((length)) + default_cls
     for j in range(len(segments)):
@@ -105,58 +84,28 @@ def get_datasets(all_params, num_classes, action2idx, actiontype2idx, is_eval):
     v_feature_dir = os.path.join(root_data_dir, dataset_name, all_params["v_feat_path"])
     label_dir = os.path.join(root_data_dir, dataset_name, all_params["label_path"])
 
-    with open(os.path.join(root_data_dir, dataset_name, all_params["train_split"] + ".txt"), "r") as fp:
-        lines = fp.readlines()
-        train_video_list = [line.strip("\n") for line in lines]
-
-    with open(os.path.join(root_data_dir, dataset_name, all_params["val_split"] + ".txt"), "r") as fp:
-        lines = fp.readlines()
-        val_video_list = [line.strip("\n") for line in lines]
-
-    with open(os.path.join(root_data_dir, dataset_name, all_params["test_split"] + ".txt"), "r") as fp:
-        lines = fp.readlines()
-        test_video_list = [line.strip("\n") for line in lines]
-
-    train_data_dict = get_data_dict(
-        v_feature_dir=v_feature_dir,
-        label_dir=label_dir,
-        video_list=train_video_list,
-        action2idx=action2idx,
-        actiontype2idx=actiontype2idx,
-        addition_name=addition_name,
-        suffix=suffix,
-    )
-
-    val_data_dict = get_data_dict(
-        v_feature_dir=v_feature_dir,
-        label_dir=label_dir,
-        video_list=val_video_list,
-        action2idx=action2idx,
-        actiontype2idx=actiontype2idx,
-        addition_name=addition_name,
-        suffix=suffix,
-    )
-
-    test_data_dict = get_data_dict(
-        v_feature_dir=v_feature_dir,
-        label_dir=label_dir,
-        video_list=test_video_list,
-        action2idx=action2idx,
-        actiontype2idx=actiontype2idx,
-        addition_name=addition_name,
-        suffix=suffix,
-    )
-
-    train_dataset = VideoDataset(root_data_dir, train_data_dict, num_classes, mode="train", naming=naming, dataset_name=dataset_name)
-    val_dataset = VideoDataset(root_data_dir, val_data_dict, num_classes, mode="test", naming=naming, dataset_name=dataset_name)
-    test_dataset = VideoDataset(root_data_dir, test_data_dict, num_classes, mode="test", naming=naming, dataset_name=dataset_name)
-
-    return {"train": train_dataset, "val": val_dataset, "test": test_dataset}
+    datasets = {}
+    for split, video_ids in split_ids(all_params, is_eval).items():
+        data = get_data_dict(
+            v_feature_dir=v_feature_dir,
+            label_dir=label_dir,
+            video_list=video_ids,
+            action2idx=action2idx,
+            actiontype2idx=actiontype2idx,
+            addition_name=addition_name,
+            suffix=suffix,
+        )
+        datasets[split] = VideoDataset(
+            root_data_dir, data, num_classes, mode="train" if split == "train" else "test",
+            naming=naming, dataset_name=dataset_name,
+        )
+    return datasets
 
 
 class Runner:
     def __init__(self, args):
-        all_params = json.load(open(args.config))
+        with open(args.config, encoding="utf-8") as config:
+            all_params = json.load(config)
         root_data_dir = all_params["root_data_dir"]
         dataset_name = all_params["dataset_name"]
         input_dim = all_params["input_dim"]
@@ -373,41 +322,34 @@ class Runner:
 
         dataset_dict = get_datasets(all_params, self.num_classes, self.action2idx, self.actiontype2idx, args.eval)
 
+        self.eval_split = evaluation_split(self.is_training)
+        self.eval_loader = torch.utils.data.DataLoader(
+            dataset_dict[self.eval_split], batch_size=1, shuffle=False, num_workers=1
+        )
+        self.G = dataset_dict[self.eval_split].G
+        task_dir = Path(self.ckpt_dir) / self.naming / dataset_name
         if args.eval:
-            self.test_loader = torch.utils.data.DataLoader(dataset_dict["test"], batch_size=1, shuffle=False,
-                                                           num_workers=1)
-            self.val_loader = torch.utils.data.DataLoader(dataset_dict["val"], batch_size=1, shuffle=False,
-                                                          num_workers=1)
-            self.train_loader = torch.utils.data.DataLoader(dataset_dict["train"], batch_size=1, shuffle=False,
-                                                            num_workers=1)
-
-            load_dir_name = args.load_dir if args.load_dir is not None else args.dir
-            save_dir_name = args.save_dir if args.save_dir is not None else load_dir_name
-
-            self.load_dir = os.path.join(
-                self.ckpt_dir,
-                self.naming,
-                dataset_name,
-                load_dir_name,
-                "best_checkpoint.pth",
-            )
-
-            self.save_dir = os.path.join(
-                self.ckpt_dir,
-                self.naming,
-                dataset_name,
-                save_dir_name,
-            )
-            os.makedirs(self.save_dir, exist_ok=True)
-
+            self.load_dir = task_dir / (args.load_dir or args.dir) / "best_checkpoint.pth"
+            if not self.load_dir.is_file():
+                raise FileNotFoundError(self.load_dir)
+            self.run_dir = create_run_directory(task_dir, "eval", args.save_dir)
             self.writer = None
         else:
-            self.test_loader = torch.utils.data.DataLoader(dataset_dict["test"], batch_size=1, shuffle=False, num_workers=1)
-            self.val_loader = torch.utils.data.DataLoader(dataset_dict["val"], batch_size=1, shuffle=False, num_workers=1)
-            self.train_loader = torch.utils.data.DataLoader(dataset_dict["train"], batch_size=1, shuffle=True, num_workers=1)
-            self.save_dir, self.writer = create_log_folder(args.dir, self.naming, dataset_name, self.ckpt_dir)
+            self.train_loader = torch.utils.data.DataLoader(
+                dataset_dict["train"], batch_size=1, shuffle=True, num_workers=1
+            )
+            self.run_dir = create_run_directory(task_dir, args.dir, args.save_dir)
+            self.writer = SummaryWriter(str(Path("runs") / self.naming / dataset_name / self.run_dir.name))
 
-        self.G = dataset_dict["train"].G
+        self.save_dir = self.run_dir
+        print("Run directory:", self.run_dir)
+        with (self.run_dir / "run.json").open("x", encoding="utf-8") as out:
+            json.dump({
+                "config": all_params,
+                "evaluation_split": self.eval_split,
+                "checkpoint": str(self.load_dir) if args.eval else None,
+                "video_ids": {key: value.video_list for key, value in dataset_dict.items()},
+            }, out, indent=2)
 
         ############################################
         # generate error/normal description features
@@ -453,33 +395,14 @@ class Runner:
             if action not in self.normal_action_dict:
                 self.normal_action_dict[int(action)] = feature
 
-        ################################################
-        # for evaluation, ignore non-existing action type
-        ################################################
-        if self.naming == "EgoPER":
-            self.ignore_actions = []
-        elif self.naming == "CaptainCook4D":
-            self.ignore_actions = ["Normal", "Other"]
-
-        exist_type = []
-        for video_idx, data in enumerate(self.test_loader):
-            v_feature, label, type_label, video = data
-            type_label = type_label.squeeze(0)
-            for idx in range(self.num_types):
-                action_type = idx + 1
-                if action_type not in exist_type and (type_label == action_type).sum() > 0:
-                    exist_type.append(action_type)
-
-        for action_type in range(self.num_types + 1):
-            if action_type not in exist_type and self.idx2actiontype[str(action_type)] not in self.ignore_actions:
-                self.ignore_actions.append(self.idx2actiontype[str(action_type)])
+        self.ignore_actions = scoring_labels(self.naming, self.actiontype2idx)
 
         print("Use visual memory:", self.use_visual_memory)
         print("Use semantic memory:", self.use_semantic_memory)
         print("Use new ERM:", self.use_new_erm)
         if self.use_visual_memory or self.use_semantic_memory:
             print(f"Backbone LR: {self.backbone_lr}, VM LR: {self.vm_lr}")
-        print("Ignore specific or non-exsting action type for error recognition:", self.ignore_actions)
+        print("Excluded error types:", self.ignore_actions)
 
     def _configure_debug_dump(self, args, all_params):
         cli_dump_debug = bool(getattr(args, "dump_debug", False))
@@ -713,7 +636,12 @@ class Runner:
             total_tp, total_fp, total_fn = 0, 0, 0
             theta = 0
 
-            for action, tp_fp_fn in joint_per_metrics[t].items():
+            per_class = dict(joint_per_metrics[t])
+            if mode == "er":
+                # Give every configured error type the same denominator across splits.
+                for label in self.actiontype2idx.values():
+                    per_class.setdefault(int(label), ([0], [0], [0]))
+            for action, tp_fp_fn in per_class.items():
                 tp, fp, fn = 0, 0, 0
                 if mode == "er":
                     action = self.idx2actiontype[str(action)]
@@ -1082,6 +1010,7 @@ class Runner:
                     if self.writer is not None:
                         self.writer.add_scalar("Loss/train", total_loss.item(), global_step)
 
+            self.save_dir = validation_directory(self.run_dir, epoch + 1)
             f1_vid = self.evaluate(global_step)
             if f1_vid >= best_score:
                 best_score = f1_vid
@@ -1090,8 +1019,9 @@ class Runner:
                     {
                         "epoch": epoch + 1,
                         "model_state_dict": self.model.state_dict(),
+                        "validation_score": float(f1_vid),
                     },
-                    os.path.join(self.save_dir, "best_checkpoint.pth"),
+                    self.run_dir / "best_checkpoint.pth",
                 )
 
             if self.writer is not None:
@@ -1099,12 +1029,10 @@ class Runner:
 
     def evaluate(self, global_step=None):
         if not self.is_training:
-            checkpoint = torch.load(self.load_dir)
+            checkpoint = torch.load(self.load_dir, map_location=self.device)
             self.model.load_state_dict(checkpoint["model_state_dict"])
             print("Load from epoch %d" % (checkpoint["epoch"]))
-            loaders = {"test": self.test_loader}
-        else:
-            loaders = {"test": self.test_loader}
+        loaders = {self.eval_split: self.eval_loader}
 
         self.model.eval()
 
@@ -1273,7 +1201,10 @@ class Runner:
                     oIoU, oAcc = omission_detection(self.G.graph_info["graph"], predstep_steps)
                     omit_log = []
                     omit_log.append("Omission Detecion:\n")
-                    omit_log.append("|oIoU:%.1f|oAcc:%.1f|" % (oIoU * 100, oAcc * 100))
+                    if oIoU is None:
+                        omit_log.append("|oIoU:NA|oAcc:NA|valid_sequences:0|")
+                    else:
+                        omit_log.append("|oIoU:%.1f|oAcc:%.1f|" % (oIoU * 100, oAcc * 100))
                 else:
                     omit_log = None
 

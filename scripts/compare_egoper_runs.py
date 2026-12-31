@@ -10,7 +10,10 @@ from datetime import datetime
 from pathlib import Path
 from statistics import mean
 
-from egoper_utils import ALL_EGOPER_TASKS, load_json
+if __package__:
+    from .egoper_utils import ALL_EGOPER_TASKS, load_json
+else:
+    from egoper_utils import ALL_EGOPER_TASKS, load_json
 
 METRIC_SPECS = [
     ("tas_f1_050", "TAS F1@0.500"),
@@ -56,6 +59,10 @@ def parse_action_seg(path: Path):
 
 def parse_error_detection(path: Path):
     text = read_text(path)
+    if "|oIoU:NA|oAcc:NA|valid_sequences:0|" not in text and not re.search(
+        r"\|oIoU:[0-9.]+\|oAcc:[0-9.]+\|", text
+    ):
+        raise ValueError(f"Missing omission data: {path}")
     return {
         "ed_f1_050": parse_first_float(r"Avg F1@0\.500:\s*([0-9.]+)", text),
         "omit_oiou": parse_first_float(r"\|oIoU:([0-9.]+)\|oAcc:[0-9.]+\|", text),
@@ -81,12 +88,19 @@ def parse_run_dir(run_dir: Path):
     out.update(parse_error_recognition(log_dir / "error_recognition.txt"))
     return out
 
-def latest_run_dir(repo_root: Path, task: str, tag: str):
+def select_run_dir(repo_root: Path, task: str, tag: str):
+    """Exact names take precedence. Never guess between multiple archived runs."""
     task_root = repo_root / "ckpts" / "EgoPER" / task
-    candidates = [p for p in task_root.glob(f"{tag}_*") if p.is_dir()]
+    exact = task_root / tag
+    if (exact / "log").is_dir():
+        return exact
+    candidates = sorted(p for p in task_root.glob(f"{tag}_*") if (p / "log").is_dir())
+    if len(candidates) > 1:
+        raise ValueError(f"Ambiguous runs for {task}/{tag}. Pass an exact name or --run_manifest.")
     if not candidates:
-        return None
-    return sorted(candidates, key=lambda p: p.stat().st_mtime, reverse=True)[0]
+        raise FileNotFoundError(f"No evaluation logs for {task}/{tag}")
+    return candidates[0]
+
 
 def fmt(v):
     return "-" if v is None else f"{v:.1f}"
@@ -175,17 +189,21 @@ def write_markdown(path: Path, rows, base_dirs, vm_dirs, summary, tasks):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--repo_root", type=str, default="/root/autodl-tmp/GTG-memory")
+    parser.add_argument("--repo_root", type=str, default=str(Path(__file__).resolve().parents[1]))
     parser.add_argument("--baseline_tag", type=str, default="baseline_retrain")
     parser.add_argument("--vm_tag", type=str, default="vm_warmstart")
     parser.add_argument("--task_list_json", type=str, default="")
+    parser.add_argument("--run_manifest", help="Prior comparison_summary.json with baseline_dirs and vm_dirs")
     parser.add_argument("--output_root", type=str, default="")
     args = parser.parse_args()
 
     repo_root = Path(args.repo_root)
-    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
 
-    if args.task_list_json:
+    manifest = load_json(args.run_manifest) if args.run_manifest else None
+    if manifest:
+        tasks = manifest["tasks"]
+    elif args.task_list_json:
         tasks = load_json(Path(args.task_list_json))["ready_tasks"]
     else:
         tasks = ALL_EGOPER_TASKS
@@ -194,25 +212,30 @@ def main():
         output_root = Path(args.output_root)
     else:
         output_root = repo_root / "reports" / "compare_runs" / timestamp
-    output_root.mkdir(parents=True, exist_ok=True)
+    output_root.mkdir(parents=True, exist_ok=False)
 
     rows = []
     base_dirs = {}
     vm_dirs = {}
 
     for task in tasks:
-        base_dir = latest_run_dir(repo_root, task, args.baseline_tag)
-        vm_dir = latest_run_dir(repo_root, task, args.vm_tag)
-
-        base_dirs[task] = str(base_dir) if base_dir else "-"
-        vm_dirs[task] = str(vm_dir) if vm_dir else "-"
-
-        if base_dir is None or vm_dir is None:
-            print(f"[SKIP] task={task}, missing baseline or vm run")
-            continue
-
+        if manifest:
+            task_root = repo_root / "ckpts" / "EgoPER" / task
+            base_dir = task_root / Path(manifest["baseline_dirs"][task].replace("\\", "/")).name
+            vm_dir = task_root / Path(manifest["vm_dirs"][task].replace("\\", "/")).name
+        else:
+            base_dir = select_run_dir(repo_root, task, args.baseline_tag)
+            vm_dir = select_run_dir(repo_root, task, args.vm_tag)
+        base_dirs[task] = str(base_dir)
+        vm_dirs[task] = str(vm_dir)
         base_metrics = parse_run_dir(base_dir)
         vm_metrics = parse_run_dir(vm_dir)
+        for key, _ in METRIC_SPECS:
+            if base_metrics[key] is None or vm_metrics[key] is None:
+                # Compare the same set of tasks for each pair of averages.
+                if key not in ("omit_oiou", "omit_oacc"):
+                    raise ValueError(f"Missing metric {key} for {task}")
+                base_metrics[key] = vm_metrics[key] = None
         rows.append(build_task_row(task, base_metrics, vm_metrics))
 
     avg_summary = {}

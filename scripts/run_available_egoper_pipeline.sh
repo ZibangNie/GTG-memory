@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-REPO_ROOT="/root/autodl-tmp/GTG-memory"
-PIPELINE_TS="$(date +%Y%m%d_%H%M%S)"
+REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+PIPELINE_TS="$(date +%Y%m%d_%H%M%S)_$"
+BASE_NAME="baseline_retrain_${PIPELINE_TS}"
+VM_NAME="vm_warmstart_${PIPELINE_TS}"
 MASTER_LOG_DIR="${REPO_ROOT}/logs/batch_runs/pipeline_available_${PIPELINE_TS}"
 MASTER_LOG="${MASTER_LOG_DIR}/pipeline.log"
 
@@ -25,7 +27,7 @@ BACKBONE_LR="${BACKBONE_LR:-5e-5}"
 VM_LR="${VM_LR:-1e-4}"
 
 cd "${REPO_ROOT}"
-source env.sh
+if [[ -f env.sh ]]; then source env.sh; fi
 
 # Stream the master log to the terminal and persist it to disk.
 exec > >(tee -a "${MASTER_LOG}") 2>&1
@@ -82,7 +84,7 @@ python - <<'PY'
 import json
 from pathlib import Path
 
-task_json = Path("/root/autodl-tmp/GTG-memory/reports/task_probe/egoper_available_only_latest.json")
+task_json = Path("reports/task_probe/egoper_available_only_latest.json")
 payload = json.loads(task_json.read_text(encoding="utf-8"))
 print("[READY TASKS]")
 for t in payload["ready_tasks"]:
@@ -93,7 +95,7 @@ READY_TASKS=$(python - <<'PY'
 import json
 from pathlib import Path
 
-task_json = Path("/root/autodl-tmp/GTG-memory/reports/task_probe/egoper_available_only_latest.json")
+task_json = Path("reports/task_probe/egoper_available_only_latest.json")
 payload = json.loads(task_json.read_text(encoding="utf-8"))
 tasks = payload.get("ready_tasks", [])
 print(" ".join(tasks))
@@ -118,12 +120,12 @@ for task in ${READY_TASKS}; do
   echo "----------------------------------------"
   echo "[BASELINE][START] task=${task}"
   echo "config=${CFG}"
-  echo "dir=baseline_retrain"
+  echo "dir=${BASE_NAME}"
   echo "----------------------------------------"
 
   python main.py \
     --config "${CFG}" \
-    --dir baseline_retrain
+    --save_dir "${BASE_NAME}"
 
   echo "[BASELINE][DONE] task=${task}"
 done
@@ -148,37 +150,21 @@ for task in ${READY_TASKS}; do
   echo "[VM][START] task=${task}"
   echo "config=${CFG}"
   echo "pretrained_backbone_ckpt=${CKPT}"
-  echo "dir=vm_warmstart"
+  echo "dir=${VM_NAME}"
   echo "----------------------------------------"
 
   python main.py \
     --config "${CFG}" \
-    --dir vm_warmstart
+    --save_dir "${VM_NAME}"
 
   echo "[VM][DONE] task=${task}"
 done
 
 echo
-echo "[STEP 5/6] Eval latest baseline / vm on available-only ready tasks"
+echo "[STEP 5/6] Evaluate this run of baseline / vm on available-only ready tasks"
 for task in ${READY_TASKS}; do
   BASE_CFG="configs/EgoPER/${task}/generated_available_only/vc_4omini_post_db0.6.available_only.baseline.train.json"
   VM_CFG="configs/EgoPER/${task}/generated_available_only/vc_4omini_post_db0.6.available_only.visual_memory.train.json"
-
-  BASE_DIR="$(ls -dt ckpts/EgoPER/${task}/baseline_retrain_* 2>/dev/null | head -n 1 || true)"
-  VM_DIR="$(ls -dt ckpts/EgoPER/${task}/vm_warmstart_* 2>/dev/null | head -n 1 || true)"
-
-  if [[ -z "${BASE_DIR}" ]]; then
-    echo "[ERROR] no baseline run dir found for task=${task}"
-    exit 1
-  fi
-
-  if [[ -z "${VM_DIR}" ]]; then
-    echo "[ERROR] no vm run dir found for task=${task}"
-    exit 1
-  fi
-
-  BASE_NAME="$(basename "${BASE_DIR}")"
-  VM_NAME="$(basename "${VM_DIR}")"
 
   echo "----------------------------------------"
   echo "[EVAL][BASELINE][START] task=${task}"
@@ -188,7 +174,7 @@ for task in ${READY_TASKS}; do
 
   python main.py \
     --config "${BASE_CFG}" \
-    --dir "${BASE_NAME}" \
+    --load_dir "${BASE_NAME}" --save_dir "${BASE_NAME}_eval" \
     --eval
 
   echo "[EVAL][BASELINE][DONE] task=${task}"
@@ -201,7 +187,7 @@ for task in ${READY_TASKS}; do
 
   python main.py \
     --config "${VM_CFG}" \
-    --dir "${VM_NAME}" \
+    --load_dir "${VM_NAME}" --save_dir "${VM_NAME}_eval" \
     --eval
 
   echo "[EVAL][VM][DONE] task=${task}"
@@ -211,8 +197,8 @@ echo
 echo "[STEP 6/6] Generate comparison report for available-only ready tasks"
 python scripts/compare_egoper_runs.py \
   --repo_root "${REPO_ROOT}" \
-  --baseline_tag baseline_retrain \
-  --vm_tag vm_warmstart \
+  --baseline_tag "${BASE_NAME}_eval" \
+  --vm_tag "${VM_NAME}_eval" \
   --task_list_json "${TASK_JSON}"
 
 echo

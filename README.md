@@ -5,7 +5,7 @@ Can earlier frames help a model recognize a skipped step in a cooking video? GTG
 [Results](#results-on-egoper) · [Method](#how-it-works) · [Setup](#setup) · [Evaluation](#evaluate-a-saved-run) · [Training](#train-a-new-model) · [Citation](#citation)
 
 > [!IMPORTANT]
-> **The archived results are available immediately.** You can check the numbers with Python's standard library. Running the model requires processed data and two loader modules missing from `main`. The current training loop uses test scores to select checkpoints, so the published logs describe exploratory runs.
+> **The archived results are available immediately.** You can check the numbers with Python's standard library. Running the model requires processed data and the [pinned GTG2Vid loaders](#1-install-the-dataset-loaders). New training runs select checkpoints on validation videos. The original scores below are historical and have not been recomputed with the corrected evaluation code.
 
 ## Results on EgoPER
 
@@ -19,7 +19,7 @@ The [five-task report](https://github.com/ZibangNie/GTG-memory/blob/main/reports
 | Omission recall (logged as `oAcc`) | 74.9 | 67.6 | −7.3 |
 | Error recognition w-F1 at 0.5 IoU | 2.1 | 1.2 | −0.9 |
 
-**The gains varied by task.** Omission IoU rose by 13.7 points on oatmeal and fell by 4.1 on coffee. Omission recall fell on all five tasks. The [omission scorer](https://github.com/ZibangNie/GTG-memory/blob/main/utils/metrics.py#L10-L40) considers only videos with at least one annotated omission. It divides correctly predicted omissions by the union of predicted and annotated omissions for IoU, and by the number of annotated omissions for recall.
+**The gains varied by task.** Omission IoU rose by 13.7 points on oatmeal and fell by 4.1 on coffee. Omission recall fell on all five tasks. The [omission scorer](utils/metrics.py) considers only videos with at least one annotated omission. It divides correctly predicted omissions by the union of predicted and annotated omissions for IoU, and by the number of annotated omissions for recall.
 
 <details>
 <summary><strong>Check the five-task averages without downloading data or loading weights</strong></summary>
@@ -43,14 +43,19 @@ for metric in ("tas_f1_050", "ed_f1_050", "omit_oiou", "omit_oacc", "er_wf1_050"
 PY
 ```
 
-This checks the arithmetic. Evaluating video predictions again requires the files described in [Setup](#setup). The [comparison script](https://github.com/ZibangNie/GTG-memory/blob/main/scripts/compare_egoper_runs.py#L84-L89) selects directories by modification time, so a fresh checkout can yield a different set of runs.
+This checks the arithmetic. Evaluating video predictions again requires the files described in [Setup](#setup). To rebuild the report from the archived logs instead, use the exact run manifest. The [comparison script](scripts/compare_egoper_runs.py) resolves the stored directory names relative to this checkout. A tag that matches several directories requires an explicit choice.
+
+```bash
+python scripts/compare_egoper_runs.py \
+  --run_manifest reports/compare_runs/20260403_023208/comparison_summary.json
+```
 
 </details>
 
 ### Limits of the comparison
 
-- [Training](https://github.com/ZibangNie/GTG-memory/blob/main/runner.py#L1085-L1107) selects the best epoch using the test loader. The [error-type filter](https://github.com/ZibangNie/GTG-memory/blob/main/runner.py#L457-L475) also reads test labels. A held-out comparison needs validation-only selection and a fixed scoring policy.
-- The [segment scorer](https://github.com/ZibangNie/GTG-memory/blob/main/utils/metrics.py#L70-L126) can count a mismatched label as a hit at threshold zero. It also shortens the final segment by one frame, which can affect positive thresholds. The table preserves the archived scores at 0.5. Recompute them after correcting the scorer.
+- The [previous training loop](https://github.com/ZibangNie/GTG-memory/blob/099e3b27f209370cf09e2a792a8b2e6008dcd6e7/runner.py#L1085-L1107) used the test loader for checkpoint selection and test labels to filter error types. Treat these runs as exploratory. A held-out comparison requires retraining and a separate test pass.
+- The [old segment scorer](https://github.com/ZibangNie/GTG-memory/blob/099e3b27f209370cf09e2a792a8b2e6008dcd6e7/utils/metrics.py#L70-L126) could count wrong labels at threshold zero and shorten the final segment. The updated scorer requires positive overlap between matching classes, includes the last frame and records unavailable omission scores as `NA`.
 - The baseline and memory model use different initializations. A controlled ablation would start both from the same backbone. [Semantic memory and soft-candidate error recognition](https://github.com/ZibangNie/GTG-memory/blob/main/docs/experiments_summary.md) remain exploratory.
 
 ## How it works
@@ -70,7 +75,7 @@ flowchart LR
     D --> E["Error recognition"]
 ```
 
-The [visual scorer](https://github.com/ZibangNie/GTG-memory/blob/main/models/visual_memory.py) combines a GRU state, a slowly updated state and the current frame representation. [GTG2Vid](https://github.com/ZibangNie/GTG-memory/blob/main/dp/graph_utils.py) aligns the scores to the task graph. The [runner](https://github.com/ZibangNie/GTG-memory/blob/main/runner.py#L1147-L1209) uses a second alignment that retains every step to help classify errors.
+The [visual scorer](https://github.com/ZibangNie/GTG-memory/blob/main/models/visual_memory.py) combines a GRU state, a slowly updated state and the current frame representation. [GTG2Vid](https://github.com/ZibangNie/GTG-memory/blob/main/dp/graph_utils.py) aligns the scores to the task graph. The [runner](runner.py) uses a second alignment that retains every step to help classify errors.
 
 [Project recap](https://github.com/ZibangNie/GTG-memory/blob/main/docs/project_recap.md) · [Code guide](https://github.com/ZibangNie/GTG-memory/blob/main/docs/code_structure.md) · [Experiment notes](https://github.com/ZibangNie/GTG-memory/blob/main/docs/experiments_summary.md)
 
@@ -78,9 +83,14 @@ The [visual scorer](https://github.com/ZibangNie/GTG-memory/blob/main/models/vis
 
 Use a Linux shell from the repository root. These steps cover the visual-memory experiment on **EgoPER tea**.
 
-### 1. Restore the dataset loaders
+### 1. Install the dataset loaders
 
-The [ignore rules](https://github.com/ZibangNie/GTG-memory/blob/main/.gitignore#L40-L44) exclude `datasets/`. Create that directory and copy the two Python source files from the linked GTG2Vid revision. Keep the video data under a separate directory.
+Run the [setup script](scripts/setup_loaders.py) with Python 3. It downloads the two Python modules below at a fixed upstream commit and checks their SHA-256 digests before writing them. It leaves existing files intact. The second command verifies an existing installation offline. Keep these local dependencies under `datasets/` and processed videos under `data/`.
+
+```bash
+python scripts/setup_loaders.py
+python scripts/setup_loaders.py --check
+```
 
 | Local path | Upstream source | Purpose |
 | --- | --- | --- |
@@ -107,7 +117,7 @@ A successful import and the CLI help confirm that Python can load the entry poin
 
 The input is a sequence of precomputed features. See [EgoPER](https://github.com/robert80203/EgoPER_official) and [CaptainCook4D](https://captaincook4d.github.io/captain-cook/) for the original datasets. Follow the [GTG2Vid data request instructions](https://github.com/robert80203/GTG2Vid#download-datasets) for features, annotations, splits and pretrained weights.
 
-Set `root_data_dir` in the [tea visual-memory config](https://github.com/ZibangNie/GTG-memory/blob/main/configs/EgoPER/tea/generated/vc_4omini_post_db0.6.visual_memory.train.json) to the directory containing the four JSON files below, for example `data/EgoPER`. The [runner](https://github.com/ZibangNie/GTG-memory/blob/main/runner.py#L93-L154) opens all three splits even during evaluation.
+Set `root_data_dir` in the [tea visual-memory config](https://github.com/ZibangNie/GTG-memory/blob/main/configs/EgoPER/tea/generated/vc_4omini_post_db0.6.visual_memory.train.json) to the directory containing the four JSON files below, for example `data/EgoPER`. The [split reader](utils/evaluation.py) opens only the training and validation lists for training, and only the test list for a standalone evaluation. Use disjoint video IDs in all three files.
 
 ```text
 data/EgoPER/
@@ -127,12 +137,12 @@ data/EgoPER/
     └── normal_actions.txt
 ```
 
-The [mapping filename](https://github.com/ZibangNie/GTG-memory/blob/main/runner.py#L243-L253) is singular, `idx2actiontype.json`. Each entry in the tea split files needs a corresponding feature array and frame-label file with matching lengths.
+The [mapping filename](runner.py) is singular, `idx2actiontype.json`. Each entry in the tea split files needs a corresponding feature array and frame-label file with matching lengths.
 
 <details>
 <summary>Other tasks and baseline scripts</summary>
 
-EgoPER also includes oatmeal, pinwheels, quesadilla and coffee. CaptainCook4D uses breakfastburritos, cucumberraita, microwaveeggsandwich, ramen and spicedhotchocolate. Its [breakfastburritos config](https://github.com/ZibangNie/GTG-memory/blob/main/configs/CaptainCook4D/breakfastburritos/vc_4omini_post_db0.0_ndb0_win100.json) reads `labels_10fps/`, uses `training.txt` for both training and validation, and reads `test.txt` for testing. The loader expects the `_360p` suffix on feature filenames.
+EgoPER also includes oatmeal, pinwheels, quesadilla and coffee. CaptainCook4D uses breakfastburritos, cucumberraita, microwaveeggsandwich, ramen and spicedhotchocolate. Its [breakfastburritos config](https://github.com/ZibangNie/GTG-memory/blob/main/configs/CaptainCook4D/breakfastburritos/vc_4omini_post_db0.0_ndb0_win100.json) reads `labels_10fps/`, lists `training.txt` for both training and validation, and reads `test.txt` for testing. For these legacy CaptainCook4D configs the runner reserves every fifth video, starting with the first sorted video ID, from the training list for validation. This is a video-level split. Provide separate lists to enforce a participant-level holdout. The loader expects the `_360p` suffix on feature filenames.
 
 Update each task's `root_data_dir` before running a batch. The scripts select GPU 0. The evaluation scripts read `best/` under each task. New training runs go into timestamped directories, so evaluate those runs by name with `--load_dir`.
 
@@ -154,7 +164,7 @@ test -s "ckpts/EgoPER/tea/$run/best_checkpoint.pth" && \
 python main.py --config "$config" --eval --load_dir "$run" --save_dir tea_vm_eval
 ```
 
-Inspect `ckpts/EgoPER/tea/tea_vm_eval/log/` for `action_segmentation.txt`, `error_detection.txt` and `error_recognition.txt`. The archived tea logs report segmentation F1@0.5 of **71.8** and omission IoU of **40.9**. The [checkpoint loader](https://github.com/ZibangNie/GTG-memory/blob/main/runner.py#L1100-L1107) preserves the saved tensor device, so GPU checkpoints can require a compatible GPU.
+Inspect `ckpts/EgoPER/tea/tea_vm_eval/log/` for `action_segmentation.txt`, `error_detection.txt` and `error_recognition.txt`. The archived tea logs report segmentation F1@0.5 of **71.8** and omission IoU of **40.9**. New results may differ after the scoring fixes. The checkpoint loader maps tensors to the current device. Pick a new `--save_dir` each time or omit it for a unique `eval_<timestamp>` directory.
 
 ## Train a new model
 
@@ -166,7 +176,15 @@ test -s ckpts/EgoPER/tea/best/best_checkpoint.pth && \
 python main.py --config "$config" --dir vm_warmstart
 ```
 
-The [training loop](https://github.com/ZibangNie/GTG-memory/blob/main/runner.py#L1085-L1098) saves `best_checkpoint.pth` under `ckpts/EgoPER/tea/vm_warmstart_<timestamp>/`. To evaluate it, replace `run` in the evaluation example with that full directory name and give `--save_dir` a new name. Training writes logs after each epoch, so its final logs can differ from a fresh evaluation of the best checkpoint.
+The [training loop](runner.py) saves `best_checkpoint.pth` under `ckpts/EgoPER/tea/vm_warmstart_<timestamp>/`. To evaluate it, replace `run` in the evaluation example with that full directory name and give `--save_dir` a new name. Each epoch has a separate `validation/epoch_0001/log/` directory. The checkpoint records its epoch and validation score. Each run records the config and split IDs in `run.json`. The error vocabulary comes from `actiontype2idx.json` and excludes class zero, Normal and, for CaptainCook4D, Other.
+
+## Offline tests
+
+From the repository root, run the following with NumPy installed. The tests cover segment boundaries, split selection, output isolation, loader integrity and report inputs. They do not download data or load models.
+
+```bash
+python -m unittest discover -s tests -p 'test_evaluation.py' -v
+```
 
 ## Citation
 

@@ -1,11 +1,7 @@
-import copy
-import json
-import torch
-import numpy as np
-import Levenshtein
-# from actseg_src.eval import IoU
 from collections import defaultdict
-import math
+
+import numpy as np
+
 
 def computeIoU_acc(o_preds, o_gts):
     
@@ -20,7 +16,9 @@ def computeIoU_acc(o_preds, o_gts):
         total += len(o_gt)
         correct += len(o_pred & o_gt)
 
-    return intersection/union, correct/total
+    if not total:
+        return None, None
+    return intersection / union, correct / total
 
 def omission_detection(task_graph, predstep_steps):
     o_preds = []
@@ -71,6 +69,8 @@ def get_labels_start_end_time(frame_wise_labels, bg_class=["background"]):
     labels = []
     starts = []
     ends = []
+    if not len(frame_wise_labels):
+        return labels, starts, ends
     last_label = frame_wise_labels[0]
     if frame_wise_labels[0] not in bg_class:
         labels.append(frame_wise_labels[0])
@@ -84,7 +84,7 @@ def get_labels_start_end_time(frame_wise_labels, bg_class=["background"]):
                 ends.append(i)
             last_label = frame_wise_labels[i]
     if last_label not in bg_class:
-        ends.append(i)
+        ends.append(len(frame_wise_labels))
     return labels, starts, ends
 
 def mstcn_edit_score(pred, gt, norm=True, bg_class=["background"]):
@@ -98,18 +98,20 @@ def mstcn_f_score(pred_segs, gt_segs, overlap, bg_class=["background"]):
     tp = 0
     fp = 0
 
-    hits = np.zeros(len(y_label))
-
+    hits = np.zeros(len(y_label), dtype=bool)
     per_action_stats = defaultdict(lambda: np.array([0, 0, 0]))
-
-    for j in range(len(p_label)):
-        intersection = np.minimum(p_end[j], y_end) - np.maximum(p_start[j], y_start)
-        union = np.maximum(p_end[j], y_end) - np.minimum(p_start[j], y_start)
-        IoU = (1.0*intersection / union)*([p_label[j] == y_label[x] for x in range(len(y_label))])
-        # Get the best scoring segment
-        idx = np.array(IoU).argmax()
-
-        if IoU[idx] >= overlap and not hits[idx]:
+    starts, ends = np.asarray(y_start), np.asarray(y_end)
+    for j, label in enumerate(p_label):
+        intersection = np.minimum(p_end[j], ends) - np.maximum(p_start[j], starts)
+        # At threshold zero, zero IoU must still never match a different class
+        # or a disjoint interval. Segments use [start, end) throughout.
+        candidates = np.flatnonzero((np.asarray(y_label) == label) & (intersection > 0))
+        if candidates.size:
+            union = np.maximum(p_end[j], ends) - np.minimum(p_start[j], starts)
+            ious = intersection[candidates] / union[candidates]
+            best = ious.argmax()
+            idx = candidates[best]
+        if candidates.size and ious[best] >= overlap and not hits[idx]:
             tp += 1
             hits[idx] = 1
             per_action_stats[p_label[j]][0] += 1
@@ -181,8 +183,8 @@ class Checkpoint():
         for t in threshold:
             tp1, fp1, fn1, pas = mstcn_f_score(
                         v.pred_label, v.gt_label, t, bg_class=self.bg_class)
-            precision = tp1 / float(tp1+fp1)
-            recall = tp1 / float(tp1+fn1)
+            precision = tp1 / float(tp1+fp1) if tp1 + fp1 else 0.0
+            recall = tp1 / float(tp1+fn1) if tp1 + fn1 else 0.0
             if precision+recall == 0:
                 f1 = 0.0
             else:
@@ -212,7 +214,7 @@ class Checkpoint():
 
         correct = (gt_ == pred_)
         fg_loc = np.array([ True if g not in self.bg_class else False for g in gt_ ])
-        acc = correct[fg_loc].mean()
+        acc = correct[fg_loc].mean() if fg_loc.any() else 0.0
         return acc
     
     def joint_video_acc_error(self, video_list):
@@ -226,7 +228,7 @@ class Checkpoint():
         pred_ = pred_[gt_error_loc]
 
         correct = (gt_ == pred_)
-        return correct.sum() / len(gt_)
+        return correct.sum() / len(gt_) if len(gt_) else 0.0
 
     def compute_metrics(self):
         for vname, video in self.videos.items():
