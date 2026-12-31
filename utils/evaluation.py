@@ -63,6 +63,17 @@ def create_run_directory(parent, tag, explicit_name=None):
     return output
 
 
+def prepare_run(task_dir, args):
+    """Accept legacy programmatic callers which supply only dir and eval."""
+    checkpoint = None
+    if args.eval:
+        checkpoint = task_dir / (getattr(args, "load_dir", None) or args.dir) / "best_checkpoint.pth"
+        if not checkpoint.is_file():
+            raise FileNotFoundError(checkpoint)
+    tag = "eval" if args.eval else args.dir
+    return checkpoint, create_run_directory(task_dir, tag, getattr(args, "save_dir", None))
+
+
 def validation_directory(run_dir, epoch):
     path = Path(run_dir) / "validation" / f"epoch_{epoch:04d}"
     path.mkdir(parents=True, exist_ok=False)

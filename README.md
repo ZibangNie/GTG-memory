@@ -178,6 +178,12 @@ python main.py --config "$config" --dir vm_warmstart
 
 The [training loop](runner.py) saves `best_checkpoint.pth` under `ckpts/EgoPER/tea/vm_warmstart_<timestamp>/`. To evaluate it, replace `run` in the evaluation example with that full directory name and give `--save_dir` a new name. Each epoch has a separate `validation/epoch_0001/log/` directory. The checkpoint records its epoch and validation score. Each run records the config and split IDs in `run.json`. The error vocabulary comes from `actiontype2idx.json` and excludes class zero, Normal and, for CaptainCook4D, Other.
 
+### Compare a batch of EgoPER runs
+
+Use [the full pipeline](scripts/run_all_egoper_pipeline.sh) for all five tasks or [the available-only pipeline](scripts/run_available_egoper_pipeline.sh) to prepare subsets first. Both scripts generate split or config files, run training and evaluation, and write a comparison under `reports/compare_runs/`. Review the dataset and warm-start paths before running them. Activate your environment first. On the original server, the scripts source `env.sh` when its Miniconda installation is present.
+
+Each batch evaluates its own checkpoints, writes separate evaluation directories and passes their exact names to the report generator. New subset runs have an `available_` prefix. For a standalone evaluation, `bash scripts/eval_latest_all_egoper.sh baseline_retrain` uses the full config with the newest nonempty checkpoint matching `baseline_retrain_*` for each task. Older names may mix split conventions. To reproduce a specific run and split, use the explicit config and `--load_dir` example above.
+
 ## Offline tests
 
 From the repository root, run the following with NumPy installed. The tests cover segment boundaries, split selection, output isolation, loader integrity and report inputs. They do not download data or load models.

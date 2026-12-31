@@ -3,12 +3,13 @@
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from scripts.compare_egoper_runs import parse_error_detection, select_run_dir
 from scripts.setup_loaders import setup
 from utils.evaluation import (
-    create_run_directory, evaluation_split, scoring_labels, split_ids, validation_directory,
+    create_run_directory, evaluation_split, prepare_run, scoring_labels, split_ids, validation_directory,
 )
 from utils.metrics import computeIoU_acc, get_labels_start_end_time, mstcn_f_score
 
@@ -98,6 +99,28 @@ class ProtocolTest(unittest.TestCase):
             create_run_directory(self.task, "eval", "named_run")
         with self.assertRaises(FileExistsError):
             validation_directory(path, 1)
+
+    def test_legacy_runner_arguments(self):
+        args = SimpleNamespace(config="smoke.json", eval=False, vis=False, dir="best")
+        checkpoint, run = prepare_run(self.task, args)
+        self.assertIsNone(checkpoint)
+        self.assertTrue(run.name.startswith("best_"))
+        (run / "best_checkpoint.pth").touch()
+        args.eval, args.dir = True, run.name
+        checkpoint, output = prepare_run(self.task, args)
+        self.assertEqual(checkpoint, run / "best_checkpoint.pth")
+        self.assertTrue(output.name.startswith("eval_"))
+
+    def test_missing_checkpoint_does_not_reserve_an_output(self):
+        args = SimpleNamespace(eval=True, dir="unused", load_dir="chosen", save_dir="eval_result")
+        with self.assertRaises(FileNotFoundError):
+            prepare_run(self.task, args)
+        self.assertFalse((self.task / "eval_result").exists())
+        (self.task / "chosen").mkdir()
+        (self.task / "chosen" / "best_checkpoint.pth").touch()
+        checkpoint, output = prepare_run(self.task, args)
+        self.assertEqual(checkpoint.parent.name, "chosen")
+        self.assertEqual(output.name, "eval_result")
 
     def test_compare_requires_unambiguous_input(self):
         parent = self.root / "ckpts" / "EgoPER" / "tea"

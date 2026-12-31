@@ -6,7 +6,7 @@ import numpy as np
 from pathlib import Path
 
 from utils.evaluation import (
-    create_run_directory, evaluation_split, scoring_labels, split_ids, validation_directory,
+    evaluation_split, prepare_run, scoring_labels, split_ids, validation_directory,
 )
 
 import torch
@@ -328,17 +328,13 @@ class Runner:
         )
         self.G = dataset_dict[self.eval_split].G
         task_dir = Path(self.ckpt_dir) / self.naming / dataset_name
+        self.load_dir, self.run_dir = prepare_run(task_dir, args)
         if args.eval:
-            self.load_dir = task_dir / (args.load_dir or args.dir) / "best_checkpoint.pth"
-            if not self.load_dir.is_file():
-                raise FileNotFoundError(self.load_dir)
-            self.run_dir = create_run_directory(task_dir, "eval", args.save_dir)
             self.writer = None
         else:
             self.train_loader = torch.utils.data.DataLoader(
                 dataset_dict["train"], batch_size=1, shuffle=True, num_workers=1
             )
-            self.run_dir = create_run_directory(task_dir, args.dir, args.save_dir)
             self.writer = SummaryWriter(str(Path("runs") / self.naming / dataset_name / self.run_dir.name))
 
         self.save_dir = self.run_dir

@@ -2,9 +2,9 @@
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-PIPELINE_TS="$(date +%Y%m%d_%H%M%S)_$"
-BASE_NAME="baseline_retrain_${PIPELINE_TS}"
-VM_NAME="vm_warmstart_${PIPELINE_TS}"
+PIPELINE_TS="$(date +%Y%m%d_%H%M%S)_${BASHPID}"
+BASE_NAME="available_baseline_retrain_${PIPELINE_TS}"
+VM_NAME="available_vm_warmstart_${PIPELINE_TS}"
 MASTER_LOG_DIR="${REPO_ROOT}/logs/batch_runs/pipeline_available_${PIPELINE_TS}"
 MASTER_LOG="${MASTER_LOG_DIR}/pipeline.log"
 
@@ -27,7 +27,7 @@ BACKBONE_LR="${BACKBONE_LR:-5e-5}"
 VM_LR="${VM_LR:-1e-4}"
 
 cd "${REPO_ROOT}"
-if [[ -f env.sh ]]; then source env.sh; fi
+if [[ -f env.sh && -f /root/miniconda3/etc/profile.d/conda.sh ]]; then source env.sh; fi
 
 # Stream the master log to the terminal and persist it to disk.
 exec > >(tee -a "${MASTER_LOG}") 2>&1

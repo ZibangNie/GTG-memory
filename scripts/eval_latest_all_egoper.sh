@@ -7,15 +7,15 @@ if [[ $# -ne 1 ]]; then
 fi
 
 RUN_TAG="$1"
-REPO_ROOT="/root/autodl-tmp/GTG-memory"
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 TASKS=("tea" "oatmeal" "pinwheels" "quesadilla" "coffee")
-RUN_TS="$(date +%m_%d_%H_%M_%S)"
+RUN_TS="${GTG_BATCH_ID:-$(date +%Y%m%d_%H%M%S)_${BASHPID}}"
 BATCH_LOG_DIR="${REPO_ROOT}/logs/batch_runs/eval_${RUN_TS}_${RUN_TAG}"
 
 mkdir -p "${BATCH_LOG_DIR}"
 
 cd "${REPO_ROOT}"
-source env.sh
+if [[ -f env.sh && -f /root/miniconda3/etc/profile.d/conda.sh ]]; then source env.sh; fi
 
 for task in "${TASKS[@]}"; do
   if [[ "${RUN_TAG}" == "baseline_retrain" ]]; then
@@ -29,16 +29,31 @@ for task in "${TASKS[@]}"; do
 
   if [[ ! -f "${CFG}" ]]; then
     echo "[SKIP] missing config: ${CFG}"
+    if [[ -n "${GTG_BATCH_ID:-}" ]]; then exit 1; fi
     continue
   fi
 
-  LATEST_DIR="$(ls -dt ckpts/EgoPER/${task}/${RUN_TAG}_* 2>/dev/null | head -n 1 || true)"
-  if [[ -z "${LATEST_DIR}" ]]; then
-    echo "[SKIP] no run dir found for task=${task}, tag=${RUN_TAG}"
-    continue
+  if [[ -n "${GTG_BATCH_ID:-}" ]]; then
+    # Full batches may only evaluate a checkpoint written by this invocation.
+    LATEST_BASENAME="${RUN_TAG}_${GTG_BATCH_ID}"
+    if [[ ! -s "ckpts/EgoPER/${task}/${LATEST_BASENAME}/best_checkpoint.pth" ]]; then
+      echo "[ERROR] missing batch checkpoint for ${task}/${LATEST_BASENAME}"
+      exit 1
+    fi
+  else
+    # Standalone use selects by checkpoint time. Evaluation logs have no weights.
+    latest=""
+    for candidate in "ckpts/EgoPER/${task}/${RUN_TAG}_"*/best_checkpoint.pth; do
+      [[ -f "$candidate" && -s "$candidate" ]] || continue
+      if [[ -z "$latest" || "$candidate" -nt "$latest" ]]; then latest="$candidate"; fi
+    done
+    if [[ -z "$latest" ]]; then
+      echo "[SKIP] no checkpoint for task=${task}, tag=${RUN_TAG}"
+      continue
+    fi
+    parent="${latest%/*}"
+    LATEST_BASENAME="${parent##*/}"
   fi
-
-  LATEST_BASENAME="$(basename "${LATEST_DIR}")"
 
   echo "=============================="
   echo "[EVAL][START] task=${task}"
@@ -48,7 +63,7 @@ for task in "${TASKS[@]}"; do
 
   python main.py \
     --config "${CFG}" \
-    --dir "${LATEST_BASENAME}" \
+    --load_dir "${LATEST_BASENAME}" --save_dir "eval_${RUN_TAG}_${RUN_TS}" \
     --eval \
     2>&1 | tee "${BATCH_LOG_DIR}/eval_${RUN_TAG}_${task}.log"
 

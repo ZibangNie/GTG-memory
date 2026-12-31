@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-REPO_ROOT="/root/autodl-tmp/GTG-memory"
-PIPELINE_TS="$(date +%Y%m%d_%H%M%S)"
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+PIPELINE_TS="$(date +%Y%m%d_%H%M%S)_${BASHPID}"
+export GTG_BATCH_ID="${PIPELINE_TS}"
 MASTER_LOG_DIR="${REPO_ROOT}/logs/batch_runs/pipeline_${PIPELINE_TS}"
 MASTER_LOG="${MASTER_LOG_DIR}/pipeline.log"
 
@@ -27,7 +28,7 @@ BACKBONE_LR="${BACKBONE_LR:-5e-5}"
 VM_LR="${VM_LR:-1e-4}"
 
 cd "${REPO_ROOT}"
-source env.sh
+if [[ -f env.sh && -f /root/miniconda3/etc/profile.d/conda.sh ]]; then source env.sh; fi
 
 exec > >(tee -a "${MASTER_LOG}") 2>&1
 
@@ -80,12 +81,8 @@ echo
 echo "[FINAL] Generate comparison report"
 python scripts/compare_egoper_runs.py \
   --repo_root "${REPO_ROOT}" \
-  --baseline_tag baseline_retrain \
-  --vm_tag vm_warmstart
-
-echo
-echo "[LATEST RUN DIRS]"
-bash scripts/show_latest_result_paths.sh
+  --baseline_tag "eval_baseline_retrain_${PIPELINE_TS}" \
+  --vm_tag "eval_vm_warmstart_${PIPELINE_TS}"
 
 echo
 echo "[PIPELINE DONE] log=${MASTER_LOG}"
